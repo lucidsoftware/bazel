@@ -435,8 +435,10 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + "When it is included in the action's inputs, it is read before execution to "
                     + "remove unused inputs from the spawn inputs (including the sandbox and remote "
                     + "execution inputs) and the action cache key. Unused inputs are still built "
-                    + "before the action runs on a clean build. The list itself remains an input, "
-                    + "even if it names itself. "
+                    + "before the action runs on a clean build. Bazel tracks changes to the list "
+                    + "itself, even if it names itself, and repeats input discovery when it changes. "
+                    + "The command must not read the input list. Bazel excludes it from the spawn "
+                    + "inputs and the spawn cache key. "
                     + "<p>Each line must contain an input's execution path as seen by the consuming "
                     + "action, including path mapping when enabled for that action. Any change in "
                     + "the listed inputs must not affect the outputs of the action."),

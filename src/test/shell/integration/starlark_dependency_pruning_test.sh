@@ -435,15 +435,9 @@ EOF
   cat > pkg/write_stamp.sh << 'EOF'
 #!/bin/sh
 set -eu
-# Every declared source input must be present exactly when the list does not name it.
-for input in pkg/a.input pkg/b.input pkg/c.input; do
-  if grep -Fxq "$input" "$2"; then
-    test ! -e "$input" || { echo "Unused input present: $input" >&2; exit 1; }
-  else
-    test -f "$input" || { echo "Used input missing: $input" >&2; exit 1; }
-  fi
-done
+test ! -e "$2" || { echo "Discovery list present: $2" >&2; exit 1; }
 date +%s%N > "$1"
+echo pkg/*.input >> "$1"
 EOF
   chmod +x pkg/write_stamp.sh
 
@@ -522,7 +516,11 @@ EOF
 
 # Get the stamp value from the output file.
 function get_output_stamp() {
-  cat "${PRODUCT_NAME}-bin/pkg/output.out"
+  head -n 1 "${PRODUCT_NAME}-bin/pkg/output.out"
+}
+
+function assert_sandbox_inputs() {
+  assert_equals "$*" "$(tail -n 1 "${PRODUCT_NAME}-bin/pkg/output.out")"
 }
 
 function do_build() {
@@ -597,6 +595,7 @@ function test_input_discovery_list_changes() {
   fi
   setup_input_discovery
   do_build || fail "initial build failed"
+  assert_sandbox_inputs pkg/a.input pkg/c.input
   local stamp1
   stamp1=$(get_output_stamp)
 
@@ -632,6 +631,7 @@ consume_with_discovery(
 EOF
 
   do_build || fail "rebuild failed"
+  assert_sandbox_inputs pkg/a.input pkg/b.input
   assert_action_ran "${stamp1}"
   local stamp2
   stamp2=$(get_output_stamp)
@@ -687,6 +687,7 @@ consume_with_discovery(
 EOF
 
   do_build || fail "initial build failed"
+  assert_sandbox_inputs pkg/a.input pkg/b.input pkg/c.input
   local stamp1
   stamp1=$(get_output_stamp)
 
@@ -888,6 +889,48 @@ EOF
   assert_equals "ok" "${content}"
 }
 
+function test_discovery_only_list_reuses_cached_spawn() {
+  if is_windows; then
+    return 0
+  fi
+  enable_disk_cache
+  cat > pkg/bundle.bzl << 'EOF'
+def _bundle(ctx):
+    ctx.actions.run(
+        inputs = ctx.files.srcs + [ctx.file.unused],
+        unused_inputs_list = ctx.file.unused,
+        outputs = [ctx.outputs.out],
+        executable = "/bin/sh",
+        arguments = ["-c", "cat pkg/*.input > " + ctx.outputs.out.path],
+    )
+
+bundle = rule(implementation = _bundle, attrs = {
+    "srcs": attr.label_list(allow_files = True),
+    "unused": attr.label(allow_single_file = True),
+    "out": attr.output(),
+})
+EOF
+  cat > pkg/BUILD << 'EOF'
+load(":bundle.bzl", "bundle")
+bundle(name = "output", srcs = ["a.input", "b.input"], unused = "unused.list", out = "output.out")
+EOF
+  echo A > pkg/a.input
+  echo B > pkg/b.input
+  echo pkg/b.input > pkg/unused.list
+  do_build || fail "initial build failed"
+  assert_equals A "$(get_output_stamp)"
+
+  # A different list selects the same inputs. Discovery must run, but the spawn can be reused.
+  echo pkg/removed.input >> pkg/unused.list
+  do_build >& "$TEST_log" || fail "build after list change failed"
+  expect_log "1 disk cache hit"
+
+  # Changing just the list must still restore a previously pruned input.
+  echo pkg/a.input > pkg/unused.list
+  do_build || fail "build after switching inputs failed"
+  assert_equals B "$(get_output_stamp)"
+}
+
 # A list that names itself must still invalidate the action when its contents change.
 function test_input_discovery_list_names_itself() {
   if is_windows; then
@@ -910,12 +953,14 @@ consume_with_discovery(
 EOF
   printf 'pkg/b.input\npkg/self.list\n' > pkg/self.list
   do_build || fail "initial build failed"
+  assert_sandbox_inputs pkg/a.input pkg/c.input
   local stamp
   stamp=$(get_output_stamp)
 
-  # Only the list changes: b must reappear, c must disappear, and the list must remain.
+  # Bazel must still track the list so b reappears and c disappears.
   printf 'pkg/c.input\npkg/self.list\n' > pkg/self.list
   do_build || fail "build after changing self-referencing list failed"
+  assert_sandbox_inputs pkg/a.input pkg/b.input
   assert_action_ran "${stamp}"
   stamp=$(get_output_stamp)
 
@@ -927,6 +972,7 @@ EOF
   # An empty list restores every input and resets the pruning state.
   : > pkg/self.list
   do_build || fail "build after clearing list failed"
+  assert_sandbox_inputs pkg/a.input pkg/b.input pkg/c.input
   assert_action_ran "${stamp}"
   stamp=$(get_output_stamp)
   echo "changedC" > pkg/c.input
@@ -1017,7 +1063,7 @@ EOF
 set -eu
 if [ "$4" = pre ]; then
   test ! -e "$3" || { echo "Unused input present: $3" >&2; exit 1; }
-  test -f "$2"
+  test ! -e "$2" || { echo "Discovery list present: $2" >&2; exit 1; }
 else
   echo "$3" > "$2"
 fi

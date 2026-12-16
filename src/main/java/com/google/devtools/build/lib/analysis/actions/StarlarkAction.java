@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.Action;
@@ -458,6 +459,18 @@ public class StarlarkAction extends SpawnAction {
         return null;
       }
       return NestedSetBuilder.wrap(Order.STABLE_ORDER, usedInputsByMappedPath.values());
+    }
+
+    @Override
+    NestedSet<Artifact> getSpawnInputs() {
+      if (!isUnusedInputsListAnInput()) {
+        return getInputs();
+      }
+      // Keep the list in the action cache so changes trigger discovery. Only the selected
+      // inputs belong in the spawn and its cache key.
+      Artifact list = unusedInputsList.get();
+      return NestedSetBuilder.wrap(
+          Order.STABLE_ORDER, Iterables.filter(getInputs().toList(), input -> !input.equals(list)));
     }
 
     private InputStream getUnusedInputListInputStream(

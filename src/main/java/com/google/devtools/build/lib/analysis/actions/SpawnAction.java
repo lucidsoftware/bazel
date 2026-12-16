@@ -376,10 +376,15 @@ public class SpawnAction extends AbstractAction implements CommandAction {
         expandedCommandLines.arguments(),
         this,
         clientEnv,
-        getInputs(),
+        getSpawnInputs(),
         expandedCommandLines.getParamFiles(),
         reportOutputs,
         pathMapper);
+  }
+
+  /** Returns the inputs needed by the command after input discovery. */
+  NestedSet<Artifact> getSpawnInputs() {
+    return getInputs();
   }
 
   /** Creates a mapper for the current inputs during input discovery or spawn creation. */
