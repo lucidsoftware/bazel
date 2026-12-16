@@ -1,0 +1,61 @@
+name: Build Bazel 9.3.9993 release binaries
+on:
+  push:
+    branches: [codex/bazel-9.3.9993-build]
+
+permissions:
+  contents: read
+
+jobs:
+  release-binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            bootstrap_sha: 7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            bootstrap_sha: 049dd21f40ad979db11c3ee68c96a42ce75f1185e69ac61ab20de1501427a410
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ matrix.arch }}
+      BOOTSTRAP_SHA: ${{ matrix.bootstrap_sha }}
+      RELEASE_COMMIT: bf075f819335c77199f2ce1b5fe6da23a19015fc
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Build release binary
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          bootstrap="$RUNNER_TEMP/bazel-bootstrap"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://releases.bazel.build/9.2.0/release/bazel-9.2.0-linux-$ARCH" -o "$bootstrap"
+          printf '%s  %s\n' "$BOOTSTRAP_SHA" "$bootstrap" | sha256sum -c
+          chmod +x "$bootstrap"
+          "$bootstrap" build -c opt --stamp --embed_label=9.3.9993 --lockfile_mode=error //src:bazel
+          mkdir release
+          install -m 755 bazel-bin/src/bazel "release/bazel-9.3.9993-linux-$ARCH"
+      - name: Smoke-test packaged binary
+        shell: bash
+        run: |
+          binary="$PWD/release/bazel-9.3.9993-linux-$ARCH"
+          test "$("$binary" --version)" = 'bazel 9.3.9993'
+          readelf --version-info "$binary" | sed -nE 's/.*Name: GLIBC_([0-9.]+).*/\1/p' | sort -Vu
+          mkdir "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          touch MODULE.bazel
+          printf 'genrule(name="smoke", outs=["output.txt"], cmd="echo ok > $@")\n' > BUILD
+          "$binary" --batch --ignore_all_rc_files build //:smoke
+          test "$(cat bazel-bin/output.txt)" = ok
+          sha256sum "$binary"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bazel-9.3.9993-linux-${{ matrix.arch }}
+          path: release/bazel-9.3.9993-linux-${{ matrix.arch }}
+          if-no-files-found: error
